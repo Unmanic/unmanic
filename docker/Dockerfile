@@ -9,8 +9,27 @@ ENV \
 
 
 # Install the runtime dependencies
+#
+# fetch_gpg_key downloads a GPG public key and dearmors it into the given
+# keyring path. Transient download failures are retried up to five times.
+# The build fails if the key cannot be fetched or is not valid OpenPGP data.
 RUN \
-    echo "**** Configure APT ****" \
+    fetch_gpg_key() { \
+        key_url="$1"; \
+        key_output="$2"; \
+        key_attempt=1; \
+        while [ "${key_attempt}" -le 5 ]; do \
+            if wget -qO - "${key_url}" | gpg --dearmor --output "${key_output}" && [ -s "${key_output}" ]; then \
+                return 0; \
+            fi; \
+            rm -f "${key_output}"; \
+            key_attempt=$((key_attempt + 1)); \
+            sleep 5; \
+        done; \
+        echo "**** ERROR: Failed to fetch GPG key from ${key_url} after 5 attempts ****" >&2; \
+        return 1; \
+    } \
+    && echo "**** Configure APT ****" \
         && export DEBIAN_FRONTEND=noninteractive \
     && \
     echo "**** Install build dependencies requirements ****" \
@@ -94,7 +113,7 @@ RUN \
                 && . /etc/os-release \
                 && INTEL_GPU_CODENAME="${VERSION_CODENAME:-noble}" \
                 && rm -f /etc/apt/sources.list.d/intel-gpu-*.list \
-                && wget -qO - https://repositories.intel.com/gpu/intel-graphics.key | gpg --dearmor --output /usr/share/keyrings/intel-graphics.gpg \
+                && fetch_gpg_key "https://repositories.intel.com/gpu/intel-graphics.key" "/usr/share/keyrings/intel-graphics.gpg" \
                 && echo "deb [arch=amd64,i386 signed-by=/usr/share/keyrings/intel-graphics.gpg] https://repositories.intel.com/gpu/ubuntu ${INTEL_GPU_CODENAME} client" | tee /etc/apt/sources.list.d/intel-gpu.list \
             && \
             echo "**** Install Intel Media Drivers ****" \
@@ -148,8 +167,27 @@ ARG JELLYFIN_FFMPEG_VERSION="7"
 ARG BTBN_FFMPEG_RELEASE="autobuild-2026-06-30-13-34"
 ARG BTBN_FFMPEG_VERSION="8"
 ARG NODE_MAJOR="22"
+#
+# fetch_gpg_key downloads a GPG public key and dearmors it into the given
+# keyring path. Transient download failures are retried up to five times.
+# The build fails if the key cannot be fetched or is not valid OpenPGP data.
 RUN \
-    echo "**** Configure APT ****" \
+    fetch_gpg_key() { \
+        key_url="$1"; \
+        key_output="$2"; \
+        key_attempt=1; \
+        while [ "${key_attempt}" -le 5 ]; do \
+            if wget -qO - "${key_url}" | gpg --dearmor --output "${key_output}" && [ -s "${key_output}" ]; then \
+                return 0; \
+            fi; \
+            rm -f "${key_output}"; \
+            key_attempt=$((key_attempt + 1)); \
+            sleep 5; \
+        done; \
+        echo "**** ERROR: Failed to fetch GPG key from ${key_url} after 5 attempts ****" >&2; \
+        return 1; \
+    } \
+    && echo "**** Configure APT ****" \
         && export DEBIAN_FRONTEND=noninteractive \
         && . /etc/os-release \
         && JELLYFIN_CODENAME="${VERSION_CODENAME:-noble}" \
@@ -160,7 +198,7 @@ RUN \
         && \
         if uname -m | grep -q x86; then \
             echo "**** Add Jellyfin repository ****" \
-                && wget -qO - https://repo.jellyfin.org/jellyfin_team.gpg.key | gpg --dearmor --output /usr/share/keyrings/jellyfin_team.gpg \
+                && fetch_gpg_key "https://repo.jellyfin.org/jellyfin_team.gpg.key" "/usr/share/keyrings/jellyfin_team.gpg" \
                 && echo "deb [arch=$( dpkg --print-architecture ) signed-by=/usr/share/keyrings/jellyfin_team.gpg] https://repo.jellyfin.org/ubuntu ${JELLYFIN_CODENAME} main" | tee /etc/apt/sources.list.d/jellyfin.list \
             && \
             echo "**** Install jellyfin-ffmpeg and linked 3rd party libs ****" \
@@ -189,7 +227,7 @@ RUN \
         && \
         if uname -m | grep -q aarch64; then \
             echo "**** Add Jellyfin repository ****" \
-                && wget -qO - https://repo.jellyfin.org/jellyfin_team.gpg.key | gpg --dearmor --output /usr/share/keyrings/jellyfin_team.gpg \
+                && fetch_gpg_key "https://repo.jellyfin.org/jellyfin_team.gpg.key" "/usr/share/keyrings/jellyfin_team.gpg" \
                 && echo "deb [arch=$( dpkg --print-architecture ) signed-by=/usr/share/keyrings/jellyfin_team.gpg] https://repo.jellyfin.org/ubuntu ${JELLYFIN_CODENAME} main" | tee /etc/apt/sources.list.d/jellyfin.list \
             && \
             echo "**** Install jellyfin-ffmpeg and linked 3rd party libs ****" \
@@ -228,7 +266,7 @@ RUN \
             sqlite3 \
     && \
     echo "**** Add NodeJS repository ****" \
-        && wget -qO - https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key | gpg --dearmor --output /usr/share/keyrings/nodesource.gpg \
+        && fetch_gpg_key "https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key" "/usr/share/keyrings/nodesource.gpg" \
         && echo "deb [signed-by=/usr/share/keyrings/nodesource.gpg] https://deb.nodesource.com/node_$NODE_MAJOR.x nodistro main" | tee /etc/apt/sources.list.d/nodesource.list \
     && \
     echo "**** Install NodeJS for $(uname -m) ****" \

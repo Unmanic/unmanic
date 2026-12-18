@@ -125,7 +125,6 @@ class UIServer(threading.Thread):
             self.started = False
         if self.io_loop:
             self.io_loop.add_callback(self.io_loop.stop)
-            self.io_loop.close(True)
 
     def set_logging(self):
         if self.config and self.config.get_log_path():
@@ -221,6 +220,9 @@ class UIServer(threading.Thread):
 
         self.io_loop = tornado.ioloop.IOLoop.current()
         self.io_loop.start()
+
+        # The loop can only be closed here, in the thread that ran it, once it has stopped
+        self.io_loop.close(True)
 
         self._log("Leaving UIServer loop...")
 

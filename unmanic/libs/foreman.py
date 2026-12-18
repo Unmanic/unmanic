@@ -659,6 +659,7 @@ class Foreman(threading.Thread):
                 # Fetch all completed tasks from workers
                 while not self.abort_flag.is_set() and not self.complete_queue.empty():
                     self.event.wait(.5)
+                    task_item = None
                     try:
                         task_item = self.complete_queue.get_nowait()
                         task_item.set_status('processed')
@@ -666,6 +667,10 @@ class Foreman(threading.Thread):
                         continue
                     except Exception as e:
                         self.logger.exception('Exception when fetching completed task report from worker %s', e)
+                        # Retry on a later pass; dropped here, the task would stay 'in_progress' with no worker
+                        if task_item is not None:
+                            self.complete_queue.put(task_item)
+                        break
 
                 # Set up the correct number of workers
                 if not self.abort_flag.is_set():
@@ -800,7 +805,9 @@ class Foreman(threading.Thread):
                             # Re-queue item at the bottom
                             self.task_queue.requeue_tasks_at_bottom(next_item_to_process.get_task_id())
             except Exception as e:
-                raise Exception(e)
+                # Nothing restarts this thread, so a failed pass (e.g. "database is locked") must not end it
+                self.logger.exception('Exception in Foreman loop, retrying: %s', e)
+                self.event.wait(5)
 
         self.logger.info('Leaving Foreman Monitor loop...')
 

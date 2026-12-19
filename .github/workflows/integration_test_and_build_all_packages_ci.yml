@@ -40,36 +40,16 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-
-      # Restore the python cache if it exists
-      - name: Restore python cache
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/pip
-          key: ${{ runner.os }}-pip-${{ hashFiles('**/requirements.txt') }}
-          restore-keys: |
-            ${{ runner.os }}-pip-
-
-      # Restore the apt cache if it exists
-      # TODO: Fix this cache. Its not really working at all. It would be nice to have tho.
-      - name: Restore python cache
-        id: apt-cache
-        uses: actions/cache@v4
-        with:
-          path: /var/cache/apt/archives
-          key: ${{ runner.os }}-apt-cache
-
-      # Download FFMPEG
-      - name: Download FFMPEG
-        if: success()
-        run: |
-          [[ ! -z `sudo find /var/cache/apt/archives -type f -name "ffmpeg*.deb"` ]] && echo "no update" || sudo apt-get update
-          sudo apt-get install -yq --no-install-recommends --download-only ffmpeg
+          cache: "pip"
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
 
       # Install FFMPEG
       - name: Install FFMPEG
         if: success()
         run: |
+          sudo apt-get update
           sudo apt-get install -yq --no-install-recommends ffmpeg
 
       # Install python dependencies for testing unmanic
@@ -90,37 +70,27 @@ jobs:
 
   py_build:
     name: Build Python package
-    needs: integration_tests
     runs-on: ubuntu-latest
+    outputs:
+      py_version: ${{ steps.py_build_data.outputs.py_version }}
 
     steps:
       # Fetch full git repository and all submodules
       - name: Checkout project
         uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           submodules: "recursive"
-
-      # Checkout tags
-      - name: Fetch tags
-        run: |
-          git fetch --prune --unshallow --tags
-          echo exit code $?
-          git tag --list
 
       # Setup python environment
       - name: Set up Python 3.10
         uses: actions/setup-python@v5
         with:
           python-version: "3.10"
-
-      # Restore the python cache if it exists
-      - name: Restore python cache
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/pip
-          key: ${{ runner.os }}-pip-${{ hashFiles('**/requirements.txt') }}
-          restore-keys: |
-            ${{ runner.os }}-pip-
+          cache: "pip"
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
 
       # Install python dependencies for building unmanic
       - name: Install dependencies
@@ -133,6 +103,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+          cache: "npm"
+          cache-dependency-path: unmanic/webserver/frontend/package-lock.json
 
       # Build python dist package
       - name: Build python dist package
@@ -165,53 +137,22 @@ jobs:
           name: unmanic-py-dist-data-${{ steps.py_build_data.outputs.py_version }}
           path: dist/
 
-  build_docker:
-    name: Build Docker Image
-    needs: py_build
+  docker_prepare:
+    name: Prepare Docker metadata
+    needs: [integration_tests, py_build]
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
+    outputs:
+      docker_hub_image: ${{ steps.prepare.outputs.docker_hub_image }}
+      ghcr_image: ${{ steps.prepare.outputs.ghcr_image }}
+      push_repos: ${{ steps.prepare.outputs.push_repos }}
+      sha_short: ${{ steps.prepare.outputs.sha_short }}
+      service_name: ${{ steps.prepare.outputs.service_name }}
+      docker_tags: ${{ steps.prepare.outputs.docker_tags }}
+      docker_push: ${{ steps.prepare.outputs.docker_push }}
+      docker_build_date: ${{ steps.prepare.outputs.docker_build_date }}
 
     steps:
-      # ---
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      # ---
-      - name: Download Artifact
-        uses: actions/download-artifact@v4
-        with:
-          path: ./artifacts/
-
-      # ---
-      - name: Restore python package distribution data
-        id: py_build_data
-        run: |
-          mkdir -p ./dist
-          find ./artifacts/ -type f -name "*.whl" -exec cp -n {} ./dist/ \;
-          find ./artifacts/ -type f -name "VERSION.txt" -exec cp -n {} ./dist/ \;
-          ls -l ./dist/
-          PY_VERSION=$(cat ./dist/VERSION.txt)
-          echo "py_version=${PY_VERSION}" >> $GITHUB_OUTPUT
-
-      # ---
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@29109295f81e9208d7d86ff1c6c12d2833863392 #v3.6.0
-
-      # ---
-      - name: Set up Docker Buildx
-        id: buildx
-        uses: docker/setup-buildx-action@6524bf65af31da8d45b59e8c27de4bd072b392f5 #v3.8.0
-
-      # List available build platforms
-      - name: Available platforms
-        if: success()
-        run: echo ${{ steps.buildx.outputs.platforms }}
-
-      # Generate 'prepare' build arguments to be retrieved later on
       - name: Prepare
-        if: success()
         id: prepare
         run: |
           echo "GITHUB_REF:${GITHUB_REF}"
@@ -219,7 +160,7 @@ jobs:
           VERSION_TAG=${GITHUB_REF#refs/*/}
           SHA_SHORT="${GITHUB_SHA::7}"
           ORG=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
-          PY_VERSION="${{ steps.py_build_data.outputs.py_version }}"
+          PY_VERSION="${{ needs.py_build.outputs.py_version }}"
           BUILD_DATE="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
 
           SERVICE_NAME=unmanic
@@ -268,36 +209,74 @@ jobs:
             DOCKER_TAGS="${SERVICE_NAME}:pr-${PR_NUMBER},"
           fi
 
-          echo "docker_hub_image:${DOCKER_HUB_IMAGE:?}"
-          echo "docker_hub_image=${DOCKER_HUB_IMAGE:?}" >> $GITHUB_OUTPUT
+          DOCKER_TAGS="${DOCKER_TAGS%,}"
+          PUSH_REPOS="${GHCR_IMAGE}"
+          if [[ ${DOCKER_TAGS} == *docker.io/* ]]; then
+            PUSH_REPOS="${DOCKER_HUB_IMAGE},${GHCR_IMAGE}"
+          fi
 
-          echo "ghcr_image:${GHCR_IMAGE:?}"
-          echo "ghcr_image=${GHCR_IMAGE:?}" >> $GITHUB_OUTPUT
+          {
+            echo "docker_hub_image=${DOCKER_HUB_IMAGE:?}"
+            echo "ghcr_image=${GHCR_IMAGE:?}"
+            echo "push_repos=${PUSH_REPOS:?}"
+            echo "sha_short=${SHA_SHORT:?}"
+            echo "service_name=${SERVICE_NAME:?}"
+            echo "docker_tags=${DOCKER_TAGS}"
+            echo "docker_push=${DOCKER_PUSH:?}"
+            echo "docker_build_date=${BUILD_DATE:?}"
+          } >> "$GITHUB_OUTPUT"
 
-          echo "sha_short:${SHA_SHORT:?}"
-          echo "sha_short=${SHA_SHORT:?}" >> $GITHUB_OUTPUT
+          echo "docker_tags:${DOCKER_TAGS}"
+          echo "push_repos:${PUSH_REPOS}"
+          echo "docker_push:${DOCKER_PUSH}"
+          echo "docker_build_date:${BUILD_DATE}"
 
-          echo "service_name:${SERVICE_NAME:?}"
-          echo "service_name=${SERVICE_NAME:?}" >> $GITHUB_OUTPUT
+  build_docker:
+    name: Build Docker Image (${{ matrix.arch }})
+    needs: [py_build, docker_prepare]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            arch: amd64
+            runner: ubuntu-24.04
+          - platform: linux/arm64
+            arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
 
-          echo "docker_image:${DOCKER_HUB_IMAGE:?}"
-          echo "docker_image=${DOCKER_HUB_IMAGE:?}" >> $GITHUB_OUTPUT
+    steps:
+      # ---
+      - name: Checkout
+        uses: actions/checkout@v4
 
-          echo "docker_tags:$(echo ${DOCKER_TAGS} | sed 's/,$//')"
-          echo "docker_tags=$(echo ${DOCKER_TAGS} | sed 's/,$//')" >> $GITHUB_OUTPUT
+      # ---
+      - name: Download Artifact
+        uses: actions/download-artifact@v4
+        with:
+          path: ./artifacts/
 
-          echo "docker_push:${DOCKER_PUSH:?}"
-          echo "docker_push=${DOCKER_PUSH:?}" >> $GITHUB_OUTPUT
+      # ---
+      - name: Restore python package distribution data
+        run: |
+          mkdir -p ./dist
+          find ./artifacts/ -type f -name "*.whl" -exec cp -n {} ./dist/ \;
+          find ./artifacts/ -type f -name "VERSION.txt" -exec cp -n {} ./dist/ \;
+          ls -l ./dist/
 
-          echo "docker_build_date:${BUILD_DATE:?}" 
-          echo "docker_build_date=${BUILD_DATE:?}" >> $GITHUB_OUTPUT
-
-          echo "docker_platforms=linux/amd64,linux/arm64" >> $GITHUB_OUTPUT
+      # ---
+      - name: Set up Docker Buildx
+        id: buildx
+        uses: docker/setup-buildx-action@6524bf65af31da8d45b59e8c27de4bd072b392f5 #v3.8.0
 
       # ---
       - name: Log into GHCR registry
-        if: success() && steps.prepare.outputs.docker_push == 'true'
-        uses: docker/login-action@9780b0c442fbb1117ed29e0efdff1e18412f7567
+        if: success() && (needs.docker_prepare.outputs.docker_push == 'true' || github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: docker/login-action@9780b0c442fbb1117ed29e0efdff1e18412f7567 #v3.3.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -305,7 +284,7 @@ jobs:
 
       # ---
       - name: Log into Docker Hub registry
-        if: success() && steps.prepare.outputs.docker_push == 'true' && contains(steps.prepare.outputs.docker_tags, 'docker.io/')
+        if: success() && needs.docker_prepare.outputs.docker_push == 'true' && contains(needs.docker_prepare.outputs.docker_tags, 'docker.io/')
         uses: docker/login-action@9780b0c442fbb1117ed29e0efdff1e18412f7567 #v3.3.0
         with:
           username: ${{ secrets.DOCKER_USERNAME }}
@@ -318,37 +297,127 @@ jobs:
         uses: docker/metadata-action@369eb591f429131d6889c46b94e711f089e6ca96 #v5.6.1
         with:
           images: |
-            ${{ steps.prepare.outputs.docker_image }}
+            ${{ needs.docker_prepare.outputs.docker_hub_image }}
           labels: |
             maintainer=Josh.5
-            source.version=${{ steps.prepare.outputs.sha_short }}
+            source.version=${{ needs.docker_prepare.outputs.sha_short }}
             source.project=Unmanic
-            source.service=${{ steps.prepare.outputs.service_name }}
-            org.opencontainers.image.title=${{ steps.prepare.outputs.service_name }}
-            org.opencontainers.image.created=${{ steps.prepare.outputs.docker_build_date }}
+            source.service=${{ needs.docker_prepare.outputs.service_name }}
+            org.opencontainers.image.title=${{ needs.docker_prepare.outputs.service_name }}
+            org.opencontainers.image.created=${{ needs.docker_prepare.outputs.docker_build_date }}
 
       # ---
       - name: Build Image
         if: success()
+        id: build
         uses: docker/build-push-action@b32b51a8eda65d6793cd0494a773d4f6bcef32dc #v6.11.0
         with:
           context: .
           file: docker/Dockerfile
-          platforms: linux/amd64,linux/arm64
-          pull: "true"
-          push: ${{ steps.prepare.outputs.docker_push }}
-          tags: |
-            ${{ steps.prepare.outputs.docker_tags }}
+          platforms: ${{ matrix.platform }}
           labels: |
             ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=${{ steps.prepare.outputs.service_name }}-main
-          cache-to: type=gha,scope=${{ steps.prepare.outputs.service_name }}-main,mode=max
+          outputs: ${{ needs.docker_prepare.outputs.docker_push == 'true' && format('type=image,"name={0}",push-by-digest=true,name-canonical=true,push=true', needs.docker_prepare.outputs.push_repos) || '' }}
+          cache-from: type=registry,ref=${{ needs.docker_prepare.outputs.ghcr_image }}:buildcache-${{ matrix.arch }}
+          cache-to: ${{ (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && format('type=registry,ref={0}:buildcache-{1},mode=max', needs.docker_prepare.outputs.ghcr_image, matrix.arch) || '' }}
+
+      # ---
+      - name: Export digest
+        if: needs.docker_prepare.outputs.docker_push == 'true'
+        run: |
+          mkdir -p /tmp/digests
+          digest="${{ steps.build.outputs.digest }}"
+          touch "/tmp/digests/${digest#sha256:}"
+
+      # ---
+      - name: Upload digest
+        if: needs.docker_prepare.outputs.docker_push == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: digests-${{ matrix.arch }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  merge_docker_manifest:
+    name: Merge Docker manifest
+    needs: [docker_prepare, build_docker]
+    if: needs.docker_prepare.outputs.docker_push == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Download digests
+        uses: actions/download-artifact@v4
+        with:
+          path: /tmp/digests
+          pattern: digests-*
+          merge-multiple: true
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@6524bf65af31da8d45b59e8c27de4bd072b392f5 #v3.8.0
+
+      - name: Log into GHCR registry
+        uses: docker/login-action@9780b0c442fbb1117ed29e0efdff1e18412f7567 #v3.3.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Log into Docker Hub registry
+        if: contains(needs.docker_prepare.outputs.docker_tags, 'docker.io/')
+        uses: docker/login-action@9780b0c442fbb1117ed29e0efdff1e18412f7567 #v3.3.0
+        with:
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
+
+      - name: Create and push multi-arch manifest
+        working-directory: /tmp/digests
+        env:
+          DOCKER_TAGS: ${{ needs.docker_prepare.outputs.docker_tags }}
+          DOCKER_HUB_IMAGE: ${{ needs.docker_prepare.outputs.docker_hub_image }}
+          GHCR_IMAGE: ${{ needs.docker_prepare.outputs.ghcr_image }}
+        run: |
+          IFS=',' read -ra ALL_TAGS <<< "${DOCKER_TAGS}"
+          GHCR_ARGS=()
+          HUB_ARGS=()
+          FIRST_GHCR=""
+          FIRST_HUB=""
+          for tag in "${ALL_TAGS[@]}"; do
+            if [[ "${tag}" == ghcr.io/* ]]; then
+              GHCR_ARGS+=(-t "${tag}")
+              [[ -z "${FIRST_GHCR}" ]] && FIRST_GHCR="${tag}"
+            elif [[ "${tag}" == docker.io/* ]]; then
+              HUB_ARGS+=(-t "${tag}")
+              [[ -z "${FIRST_HUB}" ]] && FIRST_HUB="${tag}"
+            fi
+          done
+
+          DIGESTS=(*)
+          if [[ ${#GHCR_ARGS[@]} -gt 0 ]]; then
+            GHCR_REFS=()
+            for d in "${DIGESTS[@]}"; do
+              GHCR_REFS+=("${GHCR_IMAGE}@sha256:${d}")
+            done
+            docker buildx imagetools create "${GHCR_ARGS[@]}" "${GHCR_REFS[@]}"
+            docker buildx imagetools inspect "${FIRST_GHCR}"
+          fi
+          if [[ ${#HUB_ARGS[@]} -gt 0 ]]; then
+            HUB_REFS=()
+            for d in "${DIGESTS[@]}"; do
+              HUB_REFS+=("${DOCKER_HUB_IMAGE}@sha256:${d}")
+            done
+            docker buildx imagetools create "${HUB_ARGS[@]}" "${HUB_REFS[@]}"
+            docker buildx imagetools inspect "${FIRST_HUB}"
+          fi
 
   build_pypi:
     name: Publish package to PyPI
-    needs: py_build
+    needs: [integration_tests, py_build]
     runs-on: ubuntu-latest
-    if: github.event_name != 'schedule'
+    if: github.event_name != 'schedule' && github.repository == 'Unmanic/unmanic'
 
     steps:
       # Fetch shallow git repository

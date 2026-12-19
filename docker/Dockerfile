@@ -106,7 +106,6 @@ RUN \
             vulkan-tools \
     && \
     echo "**** Install arch specific packages for $(uname -m) ****" \
-        && sleep 2 \
         && \
         if uname -m | grep -q x86; then \
             echo "**** Add Intel Graphics repository ****" \
@@ -164,8 +163,6 @@ RUN \
 
 # Install commonly used command line tools
 ARG JELLYFIN_FFMPEG_VERSION="7"
-ARG BTBN_FFMPEG_RELEASE="autobuild-2026-06-30-13-34"
-ARG BTBN_FFMPEG_VERSION="8"
 ARG NODE_MAJOR="22"
 #
 # fetch_gpg_key downloads a GPG public key and dearmors it into the given
@@ -193,7 +190,6 @@ RUN \
         && JELLYFIN_CODENAME="${VERSION_CODENAME:-noble}" \
     && \
     echo "**** Install FFmpeg for $(uname -m) ****" \
-        && sleep 2 \
         && apt-get update \
         && \
         if uname -m | grep -q x86; then \
@@ -210,17 +206,6 @@ RUN \
                     jellyfin-ffmpeg${JELLYFIN_FFMPEG_VERSION} \
                 && ln -s /usr/lib/jellyfin-ffmpeg/ffmpeg /usr/local/bin/ffmpeg \
                 && ln -s /usr/lib/jellyfin-ffmpeg/ffprobe /usr/local/bin/ffprobe \
-            && \
-            echo "**** Install BtbN FFmpeg GPL build ****" \
-                && mkdir -p /usr/lib/btbn-ffmpeg \
-                && BTBN_FFMPEG_ASSET_URL="$(curl -fsSL "https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/tags/${BTBN_FFMPEG_RELEASE}" | grep -oE "https://[^[:space:]\\\"]*linux64-gpl-${BTBN_FFMPEG_VERSION}(\\.[0-9]+)*\\.tar\\.xz" | head -n1)" \
-                && if [ -n "${BTBN_FFMPEG_ASSET_URL}" ]; then \
-                    wget -qO /tmp/btbn-ffmpeg.tar.xz "${BTBN_FFMPEG_ASSET_URL}" \
-                    && tar -xJf /tmp/btbn-ffmpeg.tar.xz -C /usr/lib/btbn-ffmpeg --strip-components=1 \
-                    && rm -f /tmp/btbn-ffmpeg.tar.xz; \
-                else \
-                    echo "**** BtbN FFmpeg GPL ${BTBN_FFMPEG_VERSION} build not found for ${BTBN_FFMPEG_RELEASE}; continuing with jellyfin-ffmpeg only ****"; \
-                fi \
             && \
             echo ; \
         fi \
@@ -243,17 +228,6 @@ RUN \
                     jellyfin-ffmpeg${JELLYFIN_FFMPEG_VERSION} \
                 && ln -s /usr/lib/jellyfin-ffmpeg/ffmpeg /usr/local/bin/ffmpeg \
                 && ln -s /usr/lib/jellyfin-ffmpeg/ffprobe /usr/local/bin/ffprobe \
-            && \
-            echo "**** Install BtbN FFmpeg GPL build ****" \
-                && mkdir -p /usr/lib/btbn-ffmpeg \
-                && BTBN_FFMPEG_ASSET_URL="$(curl -fsSL "https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/tags/${BTBN_FFMPEG_RELEASE}" | grep -oE "https://[^[:space:]\\\"]*linuxarm64-gpl-${BTBN_FFMPEG_VERSION}(\\.[0-9]+)*\\.tar\\.xz" | head -n1)" \
-                && if [ -n "${BTBN_FFMPEG_ASSET_URL}" ]; then \
-                    wget -qO /tmp/btbn-ffmpeg.tar.xz "${BTBN_FFMPEG_ASSET_URL}" \
-                    && tar -xJf /tmp/btbn-ffmpeg.tar.xz -C /usr/lib/btbn-ffmpeg --strip-components=1 \
-                    && rm -f /tmp/btbn-ffmpeg.tar.xz; \
-                else \
-                    echo "**** BtbN FFmpeg GPL ${BTBN_FFMPEG_VERSION} build not found for ${BTBN_FFMPEG_RELEASE}; continuing with jellyfin-ffmpeg only ****"; \
-                fi \
             && \
             echo ; \
         fi \
@@ -287,17 +261,12 @@ RUN \
             /tmp/*
 
 
-# Add pip requirements
-COPY /requirements.txt /tmp/requirements.txt
-
-
-# Install Unmanic python dependencies.
+# Install Python and virtualenv tooling
 RUN \
     echo "**** Configure APT ****" \
         && export DEBIAN_FRONTEND=noninteractive \
     && \
     echo "**** Install Unmanic application dependencies ****" \
-        && sleep 2 \
         && \
         echo "**** Update sources ****" \
             && apt-get update \
@@ -325,9 +294,6 @@ RUN \
                 setuptools \
                 uv \
                 wheel \
-        && \
-        echo "**** Install pip packages into virtualenv ****" \
-            && /opt/venv/bin/pip install --no-cache-dir -r /tmp/requirements.txt \
     && \
     echo "**** Section cleanup ****" \
         && apt-get clean autoclean -y \
@@ -350,15 +316,45 @@ RUN \
             /config \
             /tmp/unmanic
 ENV HOME_DIR="/config"
+ENV VIRTUAL_ENV=/opt/venv
+
+
+# Install BtbN FFmpeg GPL build (isolated so version bumps don't invalidate base/Python layers)
+ARG BTBN_FFMPEG_RELEASE="autobuild-2026-06-30-13-34"
+ARG BTBN_FFMPEG_VERSION="8"
+RUN \
+    echo "**** Install BtbN FFmpeg GPL build for $(uname -m) ****" \
+        && case "$(uname -m)" in \
+            x86_64|i*86) BTBN_ARCH="linux64" ;; \
+            aarch64)     BTBN_ARCH="linuxarm64" ;; \
+            *)           BTBN_ARCH="" ;; \
+        esac \
+        && if [ -n "${BTBN_ARCH}" ]; then \
+            mkdir -p /usr/lib/btbn-ffmpeg \
+            && BTBN_FFMPEG_ASSET_URL="$(curl -fsSL "https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/tags/${BTBN_FFMPEG_RELEASE}" | grep -oE "https://[^[:space:]\\\"]*${BTBN_ARCH}-gpl-${BTBN_FFMPEG_VERSION}(\\.[0-9]+)*\\.tar\\.xz" | head -n1)" \
+            && if [ -n "${BTBN_FFMPEG_ASSET_URL}" ]; then \
+                wget -qO /tmp/btbn-ffmpeg.tar.xz "${BTBN_FFMPEG_ASSET_URL}" \
+                && tar -xJf /tmp/btbn-ffmpeg.tar.xz -C /usr/lib/btbn-ffmpeg --strip-components=1 \
+                && rm -f /tmp/btbn-ffmpeg.tar.xz; \
+            else \
+                echo "**** BtbN FFmpeg GPL ${BTBN_FFMPEG_VERSION} build not found for ${BTBN_FFMPEG_RELEASE}; continuing with jellyfin-ffmpeg only ****"; \
+            fi; \
+        fi
+
+
+# Add and install pip requirements right before wheel install so changes only bust Python deps + wheel
+COPY /requirements.txt /tmp/requirements.txt
+RUN \
+    echo "**** Install pip packages into virtualenv ****" \
+        && "${VIRTUAL_ENV:?}"/bin/pip install --no-cache-dir -r /tmp/requirements.txt \
+        && rm -f /tmp/requirements.txt
 
 
 # Install pre-built Unmanic wheel
 # Must first run `python3 ./setup.py bdist_wheel` on host to build package
 COPY /dist/ /src/
-ENV VIRTUAL_ENV=/opt/venv
 RUN \
     echo "**** Install Unmanic ****" \
-        && sleep 2 \
         && \
         echo "**** Install unmanic from pre-built wheel ****" \
             && ls -l /src/ \
